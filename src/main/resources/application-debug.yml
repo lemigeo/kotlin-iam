@@ -1,0 +1,16 @@
+# 로컬 디버깅용 프로필. 활성화: SPRING_PROFILES_ACTIVE=debug (또는 --spring.profiles.active=debug)
+# 운영에서는 사용하지 않는다.
+logging:
+  level:
+    com.lemigeo.iam: DEBUG                 # 로그인/갱신 흐름 로그
+    org.springframework.security: DEBUG    # 필터 체인, 인증/인가 결과
+    org.springframework.web: DEBUG         # 요청 매핑, 요청/응답 처리
+    org.hibernate.SQL: DEBUG               # 실행되는 SQL
+    # 바인딩 파라미터까지 보려면 아래 주석을 해제한다.
+    # 주의: password_hash, token_hash 같은 민감한 값이 로그에 남는다.
+    # org.hibernate.orm.jdbc.bind: TRACE
+
+spring:
+  jpa:
+    properties:
+      hibernate.format_sql: true

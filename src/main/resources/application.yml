@@ -1,0 +1,42 @@
+spring:
+  config:
+    # 프로젝트 루트의 .env 가 있으면 읽는다 (없어도 무방). OS 환경변수가 .env 보다 우선한다.
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${IAM_DB_URL:jdbc:mysql://localhost:3306/iam?connectionTimeZone=UTC&useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8}
+    username: ${IAM_DB_USERNAME:iam}
+    password: ${IAM_DB_PASSWORD:iam}
+  jpa:
+    # 스키마는 sql/schema.sql 로 수동 관리한다. Hibernate 가 DDL 을 실행하지 않는다.
+    hibernate.ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+springdoc:
+  api-docs.enabled: ${IAM_SWAGGER_ENABLED:true}
+  swagger-ui.enabled: ${IAM_SWAGGER_ENABLED:true}
+
+iam:
+  jwt:
+    issuer: kotlin-iam
+    # 운영에서는 반드시 환경변수로 주입 (32바이트 이상). 아래 기본값은 개발용이다.
+    secret: ${IAM_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    access-ttl-minutes: 15
+    refresh-ttl-days: 14
+  token:
+    verify-email-ttl-hours: 24
+    reset-password-ttl-minutes: 30
+    resend-cooldown-seconds: 60
+  mail:
+    mode: ${IAM_MAIL_MODE:log}            # log: 메일 대신 로그에 링크 출력(개발용), smtp: 실제 발송
+    async: true
+    from: ${IAM_MAIL_FROM:no-reply@example.com}
+    verify-url-template: ${IAM_VERIFY_URL_TEMPLATE:http://localhost:3000/verify-email?token={token}}
+    reset-url-template: ${IAM_RESET_URL_TEMPLATE:http://localhost:3000/reset-password?token={token}}
+    smtp:
+      host: ${IAM_SMTP_HOST:localhost}
+      port: ${IAM_SMTP_PORT:587}
+      username: ${IAM_SMTP_USERNAME:}
+      password: ${IAM_SMTP_PASSWORD:}
+      starttls: ${IAM_SMTP_STARTTLS:true}

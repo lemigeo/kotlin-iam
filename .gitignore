@@ -1,0 +1,39 @@
+.gradle/
+build/
+.idea/
+*.iml
+out/
+.env
+
+# Kotlin
+.kotlin/
+*.class
+
+# 환경 변수 (예시 파일은 추적)
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+*.iws
+*.ipr
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 로그 / 임시 파일
+*.log
+logs/
+*.tmp
+hs_err_pid*
+
+# Claude 폴더 전체
+.claude/
+
+# VS Code / Java 확장이 만드는 파일
+.classpath
+.project
+.settings/
+bin/
+.factorypath
