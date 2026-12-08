@@ -86,10 +86,12 @@ MySQL이 `localhost:3306`에서 실행 중이어야 합니다. 스키마는 자�
 | `sql/init.sql` | `iam` 데이터베이스와 애플리케이션 계정 생성 (최초 1회) | root 등 관리자 |
 | `sql/schema.sql` | 테이블, 제약, 인덱스 생성 | 관리자 (DDL 권한 필요) |
 | `sql/migrations/` | 이미 만든 DB에 적용할 변경 스크립트 (순번 붙여 추가) | 관리자 |
+| `sql/seed/plans.sql` | 기본 플랜(MAX, PRO, BASIC)과 기능 한도 입력. 여러 번 실행해도 안전 | 관리자 |
 
 ```bash
 mysql -h127.0.0.1 -P3306 -uroot -p < sql/init.sql
 mysql -h127.0.0.1 -P3306 -uroot -p iam < sql/schema.sql
+mysql -h127.0.0.1 -P3306 -uroot -p iam < sql/seed/plans.sql   # 기본 플랜 입력
 
 # 이미 schema.sql 을 적용한 DB 라면 새 기능의 변경분만 적용한다 (새 DB 는 위 schema.sql 만 실행)
 mysql -h127.0.0.1 -P3306 -uroot -p iam < sql/migrations/001_email_verification_password_reset.sql
