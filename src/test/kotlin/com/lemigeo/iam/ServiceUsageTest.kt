@@ -199,10 +199,13 @@ class ServiceUsageTest(
         val b = f.addMember("u.refund.b@example.com")
         fun refund(token: String, usageId: Long, body: Map<String, Any?>? = null) =
             json(post("/api/usage/$usageId/refund"), token, body)
+        // 같은 키의 재시도는 시작 시각과 시간이 같아야 한다
+        val t1 = Instant.now().minusSeconds(10)
+        val t2 = Instant.now().minusSeconds(5)
 
-        val first = body(f.consume(a, 60, requestKey = "job-1").andExpect(status().isOk))["usageId"].asLong()
+        val first = body(f.consume(a, 60, t1, "job-1").andExpect(status().isOk))["usageId"].asLong()
         // 같은 키 재시도는 같은 usageId 를 돌려준다
-        f.consume(a, 60, requestKey = "job-1").andExpect(status().isOk).andExpect(jsonPath("$.usageId").value(first))
+        f.consume(a, 60, t1, "job-1").andExpect(status().isOk).andExpect(jsonPath("$.usageId").value(first))
         f.consume(a, 50).andExpect(status().isTooManyRequests)
 
         // 전부 환급 (본문 생략 = usedSeconds 0)
@@ -216,10 +219,10 @@ class ServiceUsageTest(
             .andExpect(jsonPath("$.refundedSeconds").value(60))
             .andExpect(jsonPath("$.alreadyRefunded").value(true))
         // 환급된 키로 다시 시도하면 두 번째 시도로 새로 차감하고, 그 재시도는 다시 차감하지 않는다
-        val retry = body(f.consume(a, 30, requestKey = "job-1").andExpect(status().isOk)
+        val retry = body(f.consume(a, 30, t2, "job-1").andExpect(status().isOk)
             .andExpect(jsonPath("$.duplicate").value(false))
             .andExpect(jsonPath("$.hourlyRemainingSeconds").value(70)))["usageId"].asLong()
-        f.consume(a, 30, requestKey = "job-1").andExpect(status().isOk)
+        f.consume(a, 30, t2, "job-1").andExpect(status().isOk)
             .andExpect(jsonPath("$.duplicate").value(true)).andExpect(jsonPath("$.usageId").value(retry))
         // 같은 키의 실패 환급은 1회만: 두 번째 시도는 본인이 환급할 수 없다
         refund(a, retry).andExpect(status().isConflict).andExpect(jsonPath("$.error").value("refund_limit_exceeded"))
@@ -285,5 +288,31 @@ class ServiceUsageTest(
             .andExpect(jsonPath("$.refundReason").value("manual"))
             .andExpect(jsonPath("$.refundedBy").value(adminId))
         json(get("/api/admin/usage/999999999"), f.admin).andExpect(status().isNotFound)
+    }
+
+    @Test
+    fun `requestKey 는 구성원 단위이고 같은 키로 내용이 다르면 409`() {
+        val f = Fixture("REQKEY", hourly = 100, daily = 1000)
+        val a = f.addMember("u.reqkey.a@example.com")
+        val b = f.addMember("u.reqkey.b@example.com")
+        val t1 = Instant.now().minusSeconds(10)
+
+        val first = body(f.consume(a, 30, t1, "session-0001").andExpect(status().isOk))["usageId"].asLong()
+        // 다른 구성원의 같은 키는 별개 요청이라 따로 차감한다
+        val other = body(
+            f.consume(b, 30, t1, "session-0001").andExpect(status().isOk)
+                .andExpect(jsonPath("$.duplicate").value(false))
+                .andExpect(jsonPath("$.hourlyRemainingSeconds").value(40)),
+        )["usageId"].asLong()
+        assertTrue(first != other)
+        // b 는 자기 기록을 환급할 수 있다 (같은 키라도 a 의 환급 여부와 무관)
+        json(post("/api/usage/$other/refund"), b).andExpect(status().isOk).andExpect(jsonPath("$.refundedSeconds").value(30))
+
+        // 같은 구성원이 같은 키로 시간이나 시작 시각을 바꿔 보내면 거부하고 차감하지 않는다
+        f.consume(a, 31, t1, "session-0001").andExpect(status().isConflict).andExpect(jsonPath("$.error").value("request_key_conflict"))
+        f.consume(a, 30, t1.plusSeconds(1), "session-0001").andExpect(status().isConflict)
+        f.consume(a, 30, t1, "session-0001").andExpect(status().isOk)
+            .andExpect(jsonPath("$.duplicate").value(true)).andExpect(jsonPath("$.usageId").value(first))
+            .andExpect(jsonPath("$.hourlyRemainingSeconds").value(70))
     }
 }

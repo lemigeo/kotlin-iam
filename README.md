@@ -29,7 +29,7 @@
   - 쿼터는 계약 플랜 + 서비스 단위로 그 플랜의 구성원이 함께 씁니다.
   - 1시간 쿼터는 시작 시각 기준 최근 1시간(슬라이딩), 1일 쿼터는 시작 시각의 UTC 날짜(한국 시간 오전 9시 초기화) 합계로 판단합니다. 사용 시간은 시작 시각에 모두 속한 것으로 봅니다.
   - 시작 시각은 현재 기준 1시간 전부터 1분 뒤까지 받습니다.
-  - 같은 계약 플랜의 동시 요청은 `contract_plans` 행 잠금(`SELECT ... FOR UPDATE`)으로 직렬화하고, `requestKey`가 같은 재시도는 한 번만 차감합니다.
+  - 같은 계약 플랜의 동시 요청은 `contract_plans` 행 잠금(`SELECT ... FOR UPDATE`)으로 직렬화하고, `requestKey`가 같은 재시도는 한 번만 차감합니다. `requestKey`는 구성원 단위이며, 같은 키로 시작 시각이나 시간이 다른 요청은 409 `request_key_conflict`로 거부합니다.
   - 초과하면 429 `quota_exceeded`와 `Retry-After`(다시 쓸 수 있을 때까지 초), 어느 쿼터인지(`window`: `HOURLY`/`DAILY`)를 돌려줍니다. 요청 하나가 쿼터보다 크면 422 `request_exceeds_quota`입니다.
   - 사용에 실패하면 서비스가 차감 응답의 `usageId`로 `POST /api/usage/{usageId}/refund`를 호출해 사용량을 돌려받습니다. 실패 전까지 실제로 쓴 시간(`usedSeconds`, 생략 시 0)을 뺀 나머지를 환급합니다. 기록은 지우지 않고 `refunded_seconds`에 남기며, 쿼터에는 `seconds - refunded_seconds`만 셉니다. 한 기록은 한 번만 환급되고 다시 요청하면 이전 결과를 돌려줍니다. 본인 기록만 환급할 수 있습니다.
   - 실패 환급은 같은 `requestKey`에 대해 1회만 가능합니다. 환급된 키로 다시 차감하면 다음 시도(`attempt`)로 새로 기록하고, 그 시도는 본인이 환급할 수 없습니다(409 `refund_limit_exceeded`). 쿼터는 시간이 지나면 다시 생기므로 환급 기한은 없습니다.
@@ -42,40 +42,13 @@
 - **초기 설정:** `scripts/bootstrap.sh`가 IAM 서비스, 운영 조직, 기본 관리자 계정을 만들고 관리자에게 IAM 서비스 권한(운영 조직의 `IAM_ADMIN` 역할)을 부여합니다. 비밀번호를 BCrypt로 저장해야 해서 SQL이 아니라 애플리케이션의 `bootstrap` 프로필(웹 서버 없이 실행 후 종료)로 처리합니다. 여러 번 실행해도 결과가 같고, 이미 있는 계정의 비밀번호는 바꾸지 않습니다.
 - **CSRF:** 쿠키 세션을 쓰지 않는 Bearer 토큰 API이므로 비활성화했습니다. 브라우저 클라이언트가 붙을 때는 CORS 설정을 추가해야 합니다.
 
-### 엔드포인트
+### API 문서
 
-| 메서드 | 경로 | 인증 | 설명 |
-|---|---|---|---|
-| POST | `/api/auth/register` | 없음 | 가입. 201 + 사용자 정보. 인증 메일이 발송됨 |
-| POST | `/api/auth/login` | 없음 | 로그인. access/refresh token 발급. 이메일 인증 완료 계정만 가능 |
-| POST | `/api/auth/verify-email` | 없음 | 메일 링크의 token으로 이메일 인증. 204 |
-| POST | `/api/auth/resend-verification` | 없음 | 인증 메일 재발송. 항상 204 |
-| POST | `/api/auth/forgot-password` | 없음 | 비밀번호 재설정 메일 요청. 항상 204 |
-| POST | `/api/auth/reset-password` | 없음 | token과 새 비밀번호로 재설정. 204 |
-| POST | `/api/auth/refresh` | 없음 | refresh token으로 토큰 재발급 (회전) |
-| POST | `/api/auth/logout` | 없음 | 제시한 refresh token의 로그인 계열 폐기. 204 |
-| POST | `/api/auth/logout-all` | Bearer | 모든 기기에서 로그아웃. 204 |
-| GET | `/api/me` | Bearer | 내 정보 |
-| GET | `/api/me/services` | Bearer | 역할로 받은 서비스 코드 목록 |
-| POST | `/api/usage/services/{serviceCode}` | Bearer | 서비스 사용 시간 차감 (`startedAt`, `seconds`, `orgId`, `requestKey`). 응답에 `usageId` |
-| POST | `/api/usage/{usageId}/refund` | Bearer | 사용 실패 시 사용량 환급 (`usedSeconds`, `reason`) |
-| GET | `/api/admin/usage/{usageId}` | IAM | 사용 기록 조회 (시도 번호, 환급 여부·사유·환급자) |
-| POST | `/api/admin/usage/{usageId}/refund` | IAM | 관리자 환급 |
-| GET, POST | `/api/admin/services` | IAM | 서비스 목록, 등록 |
-| PATCH | `/api/admin/services/{code}` | IAM | 서비스 이름, 상태(ACTIVE/DISABLED) 변경 |
-| GET | `/api/admin/plans` | IAM | 플랜 목록과 포함 서비스·사용 시간 |
-| PUT, DELETE | `/api/admin/plans/{planCode}/services/{serviceCode}` | IAM | 플랜에 서비스 추가·사용 시간 쿼터(`hourlySeconds`, `dailySeconds`) 변경, 제외 |
-| GET, POST | `/api/admin/organizations` | IAM | 조직 목록, 고객 조직 생성 |
-| GET | `/api/admin/organizations/{orgId}` | IAM | 조직 조회 |
-| GET, POST | `/api/admin/organizations/{orgId}/members` | IAM | 구성원 목록, 구성원 생성 (계정이 없으면 `password`로 계정도 생성) |
-| GET, POST | `/api/admin/organizations/{orgId}/roles` | IAM | 조직의 역할 목록, 생성 |
-| PATCH, DELETE | `/api/admin/roles/{roleId}` | IAM | 역할 이름·서비스 변경, 삭제 |
-| GET | `/api/admin/members/{memberId}/roles` | IAM | 구성원의 역할 목록 |
-| PUT, DELETE | `/api/admin/members/{memberId}/roles/{roleId}` | IAM | 구성원에게 역할 할당, 해제 |
+엔드포인트 목록과 요청·응답 형식은 Swagger UI(`/swagger-ui.html`, OpenAPI 문서 `/v3/api-docs`)에서 확인합니다. 태그별 구성은 다음과 같습니다.
 
-인증 열의 IAM은 Bearer 토큰과 `SERVICE_IAM` 권한이 필요하다는 뜻입니다 (없으면 403 `forbidden`).
-
-각 엔드포인트의 요청·응답 형식은 Swagger UI에서 확인합니다.
+- `Auth`, `Me`: 가입, 로그인, 이메일 인증, 비밀번호 재설정, 토큰 갱신, 내 정보와 내 서비스 권한
+- `Usage`: 서비스 사용 시간 선차감과 실패 환급
+- `Admin`, `Admin - Organization`, `Admin - Usage`: 서비스, 플랜, 역할, 조직·구성원, 사용 기록 관리 (`SERVICE_IAM` 권한 필요, 없으면 403 `forbidden`)
 
 ## 환경변수
 

@@ -31,7 +31,7 @@ data class ServiceUsageRequest(
     @field:NotNull @field:Positive val seconds: Long?,
     @field:Schema(description = "여러 조직에 속한 사용자는 필수. 한 조직이면 생략 가능")
     val orgId: UUID? = null,
-    @field:Schema(example = "session-20261211-0001", description = "재시도 중복 차감 방지 키. 같은 키는 한 번만 차감")
+    @field:Schema(example = "session-20261211-0001", description = "재시도 중복 차감 방지 키 (구성원 단위). 같은 키는 한 번만 차감하며, 같은 키로 startedAt 이나 seconds 가 다르면 409 request_key_conflict")
     @field:Size(min = 1, max = 64) val requestKey: String? = null,
 )
 

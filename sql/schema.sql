@@ -305,7 +305,8 @@ CREATE INDEX idx_member_roles_role_id ON member_roles (role_id);
 -- 사용 시간은 시작 시각에 모두 속한 것으로 본다 (구간에 걸친 사용을 나누지 않음).
 -- 사용에 실패하면 서비스가 환급을 요청한다. 행은 지우지 않고 refunded_seconds 를 기록하며 쿼터에서 그만큼 빠진다.
 -- 실패 환급은 같은 request_key 에 대해 1회만 가능하다 (관리자 환급은 예외). 환급 기한은 없다.
--- 검사와 기록은 계약 플랜 행(contract_plans)을 SELECT ... FOR UPDATE 로 잠근 트랜잭션에서 한다.
+-- request_key 는 구성원 단위다. 같은 키로 시작 시각이나 시간이 다른 요청이 오면 409 로 거부한다.
+-- 검사와 기록은 계약 플랜 행(contract_plans)을 SELECT ... FOR UPDATE 로 잠근 READ COMMITTED 트랜잭션에서 한다.
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE service_usage_events (
@@ -315,7 +316,7 @@ CREATE TABLE service_usage_events (
     member_id         CHAR(36)    NOT NULL,               -- 사용한 구성원 (조회용. 쿼터는 계약 플랜 공유)
     started_at        DATETIME(6) NOT NULL,               -- UTC. 서비스가 보낸 사용 시작 시각. 쿼터 구간 계산 기준
     seconds           BIGINT      NOT NULL,               -- 서비스가 미리 계산한 사용 시간(초)
-    request_key       VARCHAR(64) NULL,                   -- 같은 키의 재시도는 한 번만 차감한다 (NULL 은 중복 검사 안 함)
+    request_key       VARCHAR(64) NULL,                   -- 구성원 단위 요청 키. 같은 키의 재시도는 한 번만 차감한다 (NULL 은 중복 검사 안 함)
     attempt           INT         NOT NULL DEFAULT 1,     -- 같은 request_key 의 시도 번호. 환급된 키로 다시 차감하면 다음 번호로 새 행을 만든다
     refunded_seconds  BIGINT      NOT NULL DEFAULT 0,     -- 사용 실패로 돌려준 시간(초). 쿼터에는 seconds - refunded_seconds 만 센다
     refunded_at       DATETIME(6) NULL,                   -- UTC. 환급 시각. NULL 이면 환급 안 됨 (한 기록은 한 번만 환급)
@@ -323,7 +324,7 @@ CREATE TABLE service_usage_events (
     refunded_by       CHAR(36)    NULL,                   -- 환급한 사용자 (본인 환급이면 사용자, 관리자 환급이면 관리자)
     created_at        DATETIME(6) NOT NULL,               -- UTC. 기록 시각
     PRIMARY KEY (id),
-    CONSTRAINT uk_service_usage_events_request UNIQUE (contract_plan_id, service_id, request_key, attempt),
+    CONSTRAINT uk_service_usage_events_request UNIQUE (contract_plan_id, service_id, member_id, request_key, attempt),
     CONSTRAINT fk_service_usage_events_contract_plan FOREIGN KEY (contract_plan_id) REFERENCES contract_plans (id),
     CONSTRAINT fk_service_usage_events_service FOREIGN KEY (service_id) REFERENCES services (id),
     CONSTRAINT fk_service_usage_events_member FOREIGN KEY (member_id) REFERENCES organization_members (id),

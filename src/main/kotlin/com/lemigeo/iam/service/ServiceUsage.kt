@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.support.GeneratedKeyHolder
 import org.springframework.stereotype.Repository
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.sql.Statement
 import java.time.Duration
@@ -61,7 +62,15 @@ class ServiceUsageService(
         val MAX_PAST: Duration = Duration.ofHours(1)
     }
 
-    @Transactional(noRollbackFor = [QuotaExceededException::class, RequestExceedsQuotaException::class])
+    /**
+     * 사용 시간을 선차감한다.
+     * READ COMMITTED: 계약 플랜 잠금을 기다린 뒤의 조회가 먼저 커밋된 차감을 보도록 한다.
+     * (REPEATABLE READ 에서는 잠금 전 첫 조회 시점의 스냅샷을 계속 읽어 동시 요청이 함께 쿼터를 통과할 수 있다)
+     */
+    @Transactional(
+        isolation = Isolation.READ_COMMITTED,
+        noRollbackFor = [QuotaExceededException::class, RequestExceedsQuotaException::class],
+    )
     fun consume(
         userId: UUID,
         orgId: UUID?,
@@ -105,12 +114,18 @@ class ServiceUsageService(
         val dayStart = startedAt.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)
         val dayEnd = dayStart.plus(Duration.ofDays(1))
 
-        // 6. 같은 키의 재시도: 환급되지 않은 기록이 있으면 차감하지 않고 현재 상태를 돌려준다.
-        //    같은 키의 기록이 모두 환급되었으면(사용 실패 후 다시 시도) 다음 시도(attempt)로 새로 차감한다.
-        val sameKey = requestKey?.let { usage.findByRequestKey(seat.contractPlanId, service.id, it) }.orEmpty()
-        val existingId = sameKey.firstOrNull { it.refundedAt == null }?.id
+        // 6. 같은 키의 재시도: requestKey 는 구성원 단위다 (다른 구성원의 같은 키는 별개 요청).
+        //    환급되지 않은 기록이 있으면 차감하지 않고 현재 상태를 돌려준다. 단 시작 시각이나 시간이 다르면
+        //    재시도가 아니라 키를 잘못 재사용한 것이므로 409 request_key_conflict.
+        //    같은 키의 기록이 모두 환급되었으면(사용 실패 후 다시 시도) 다음 시도(attempt)로 새로 차감한다 (내용이 달라도 된다).
+        val sameKey = requestKey?.let { usage.findByRequestKey(seat.contractPlanId, service.id, memberId, it) }.orEmpty()
+        val existing = sameKey.firstOrNull { it.refundedAt == null }
         val attempt = (sameKey.maxOfOrNull { it.attempt } ?: 0) + 1
-        if (existingId != null) {
+        if (existing != null) {
+            if (existing.seconds != seconds || existing.startedAt != startedAt) {
+                throw ApiException(HttpStatus.CONFLICT, "request_key_conflict")
+            }
+            val existingId = existing.id
             val hourlyUsed = usage.sumSince(seat.contractPlanId, service.id, hourlyFrom)
             val dailyUsed = usage.sumBetween(seat.contractPlanId, service.id, dayStart, dayEnd)
             return UsageResult(
@@ -176,7 +191,7 @@ class ServiceUsageService(
      *   (requestKey 가 없는 기록은 기록 단위로 1회)
      * - 환급 기한은 없다 (쿼터는 시간이 지나면 다시 생기므로 지난 기록 환급은 그 구간에만 반영된다).
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun refundByMember(userId: UUID, usageId: Long, usedSeconds: Long?, reason: String?): RefundResult =
         refund(usageId, usedSeconds, reason, refundedBy = userId, ownerUserId = userId, enforceKeyLimit = true)
 
@@ -184,7 +199,7 @@ class ServiceUsageService(
      * 관리자 환급 (IAM 권한). 어느 구성원의 기록이든 환급할 수 있고, 같은 키 1회 제한을 적용하지 않는다
      * (서비스 장애 등으로 다시 시도한 것도 실패한 경우의 정정용). 한 기록이 두 번 환급되지는 않는다.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun refundByAdmin(adminUserId: UUID, usageId: Long, usedSeconds: Long?, reason: String?): RefundResult =
         refund(usageId, usedSeconds, reason, refundedBy = adminUserId, ownerUserId = null, enforceKeyLimit = false)
 
@@ -217,7 +232,7 @@ class ServiceUsageService(
         val used = usedSeconds ?: 0L
         if (used < 0 || used > first.seconds) throw ApiException(HttpStatus.BAD_REQUEST, "invalid_used_seconds")
 
-        // 차감과 같은 잠금으로 직렬화한 뒤 다시 읽는다 (동시 환급 방지)
+        // 차감과 같은 잠금으로 직렬화한 뒤 다시 읽는다 (동시 환급 방지. READ COMMITTED 라서 먼저 커밋된 환급이 보인다)
         usage.lockContractPlan(first.contractPlanId)
         val event = usage.findEvent(usageId) ?: throw notFound
         val now = Instant.now()
@@ -226,7 +241,7 @@ class ServiceUsageService(
             event.refundedSeconds
         } else {
             if (enforceKeyLimit && event.requestKey != null) {
-                val keyRefunded = usage.findByRequestKey(event.contractPlanId, event.serviceId, event.requestKey)
+                val keyRefunded = usage.findByRequestKey(event.contractPlanId, event.serviceId, event.memberId, event.requestKey)
                     .any { it.id != event.id && it.refundedAt != null }
                 if (keyRefunded) throw ApiException(HttpStatus.CONFLICT, "refund_limit_exceeded")
             }
@@ -400,10 +415,11 @@ class ServiceUsageRepository(private val jdbc: JdbcTemplate) {
         )
     }
 
-    /** 같은 requestKey 의 모든 시도, attempt 오름차순 */
-    fun findByRequestKey(contractPlanId: Long, serviceId: Long, requestKey: String): List<StoredUsage> = jdbc.query(
-        "SELECT $eventColumns FROM service_usage_events WHERE contract_plan_id = ? AND service_id = ? AND request_key = ? ORDER BY attempt",
-        eventMapper, contractPlanId, serviceId, requestKey,
+    /** 한 구성원이 보낸 같은 requestKey 의 모든 시도, attempt 오름차순 */
+    fun findByRequestKey(contractPlanId: Long, serviceId: Long, memberId: UUID, requestKey: String): List<StoredUsage> = jdbc.query(
+        "SELECT $eventColumns FROM service_usage_events " +
+            "WHERE contract_plan_id = ? AND service_id = ? AND member_id = ? AND request_key = ? ORDER BY attempt",
+        eventMapper, contractPlanId, serviceId, memberId.toString(), requestKey,
     )
 
     fun findEvent(id: Long): StoredUsage? =

@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import java.util.UUID
@@ -140,8 +141,9 @@ class AccessAdminService(
     }
 
     /** 역할의 이름과 서비스 목록을 바꾼다. serviceCodes 가 null 이면 서비스는 그대로 둔다. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun updateRole(roleId: Long, name: String?, serviceCodes: Set<String>?): RoleView {
+        lockIamAdmins()
         val role = findRole(roleId)
         if (name != null) role.name = name
         if (serviceCodes != null) {
@@ -157,8 +159,9 @@ class AccessAdminService(
     }
 
     /** 역할을 삭제한다. 구성원 할당도 함께 해제된다. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun deleteRole(roleId: Long) {
+        lockIamAdmins()
         val role = findRole(roleId)
         memberRoles.deleteAllByRole(role.id)
         roleServices.deleteAllByRole(role.id)
@@ -193,8 +196,9 @@ class AccessAdminService(
         return toViews(listOf(role)).single()
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun revokeRole(memberId: UUID, roleId: Long) {
+        lockIamAdmins()
         val assignment = memberRoles.findByMemberIdAndRoleId(memberId, roleId) ?: throw notFound("member_role_not_found")
         memberRoles.delete(assignment)
         memberRoles.flush()
@@ -221,7 +225,17 @@ class AccessAdminService(
         return found
     }
 
-    /** IAM 권한을 가진 사용자가 한 명도 남지 않게 되는 변경은 거부한다 (트랜잭션 롤백). */
+    /**
+     * IAM 권한을 줄일 수 있는 변경(역할 수정·삭제, 할당 해제)을 직렬화한다.
+     * IAM 서비스 행을 FOR UPDATE 로 잠가, 동시에 두 관리자의 권한을 해제해도 마지막 관리자 검사가 서로의 변경을 보게 한다.
+     * 호출하는 트랜잭션은 READ COMMITTED 여야 한다. REPEATABLE READ 에서는 잠금을 기다린 뒤에도
+     * 트랜잭션 시작 시점의 스냅샷으로 COUNT 해서 상대가 커밋한 해제를 보지 못한다.
+     */
+    private fun lockIamAdmins() {
+        services.lockByCode(AccessCodes.IAM_SERVICE)
+    }
+
+    /** IAM 권한을 가진 사용자가 한 명도 남지 않게 되는 변경은 거부한다 (트랜잭션 롤백). 먼저 lockIamAdmins() 로 잠가야 한다. */
     private fun ensureIamAdminRemains() {
         if (services.countUsersGranted(AccessCodes.IAM_SERVICE) == 0L) throw conflict("last_iam_admin")
     }

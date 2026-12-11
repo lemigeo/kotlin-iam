@@ -1,7 +1,9 @@
 package com.lemigeo.iam.repo
 
 import com.lemigeo.iam.domain.*
+import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -23,6 +25,12 @@ private const val GRANT_JOINS = """
 
 interface AppServiceRepository : JpaRepository<AppService, Long> {
     fun findByCode(code: String): AppService?
+
+    /** 서비스 행을 SELECT ... FOR UPDATE 로 잠근다. IAM 관리자 권한 변경을 직렬화하는 데 쓴다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from AppService s where s.code = :code")
+    fun lockByCode(@Param("code") code: String): AppService?
+
     fun findByCodeIn(codes: Collection<String>): List<AppService>
     fun findAllByOrderByCodeAsc(): List<AppService>
 
