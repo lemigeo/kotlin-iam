@@ -1,0 +1,9 @@
+# scripts/bootstrap.sh 가 사용하는 프로필. 웹 서버 없이 초기 설정만 하고 종료한다.
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+
+iam:
+  mail:
+    async: false
