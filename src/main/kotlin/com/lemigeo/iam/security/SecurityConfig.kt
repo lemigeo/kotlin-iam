@@ -1,5 +1,7 @@
 package com.lemigeo.iam.security
 
+import com.lemigeo.iam.domain.AccessCodes
+import com.lemigeo.iam.repo.AppServiceRepository
 import com.lemigeo.iam.repo.UserRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletResponse
@@ -25,6 +27,7 @@ class SecurityConfig {
         http: HttpSecurity,
         jwt: JwtService,
         users: UserRepository,
+        services: AppServiceRepository,
         mapper: ObjectMapper,
     ): SecurityFilterChain {
         fun writeError(res: HttpServletResponse, status: HttpStatus, code: String) {
@@ -46,13 +49,15 @@ class SecurityConfig {
                 ).permitAll()
                     .requestMatchers("/error").permitAll()
                     .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                    // 관리 API 는 IAM 서비스 권한이 있어야 한다 (조직, 유저, 서비스, 플랜 등 IAM 의 모든 관리 기능)
+                    .requestMatchers("/api/admin/**").hasAuthority(AccessCodes.authority(AccessCodes.IAM_SERVICE))
                     .anyRequest().authenticated()
             }
             .exceptionHandling {
                 it.authenticationEntryPoint { _, res, _ -> writeError(res, HttpStatus.UNAUTHORIZED, "unauthorized") }
                 it.accessDeniedHandler { _, res, _ -> writeError(res, HttpStatus.FORBIDDEN, "forbidden") }
             }
-            .addFilterBefore(JwtAuthFilter(jwt, users), UsernamePasswordAuthenticationFilter::class.java)
+            .addFilterBefore(JwtAuthFilter(jwt, users, services), UsernamePasswordAuthenticationFilter::class.java)
         return http.build()
     }
 }
