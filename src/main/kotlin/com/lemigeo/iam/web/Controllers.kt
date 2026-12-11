@@ -1,5 +1,6 @@
 package com.lemigeo.iam.web
 
+import com.lemigeo.iam.repo.AppServiceRepository
 import com.lemigeo.iam.repo.UserRepository
 import com.lemigeo.iam.security.AuthPrincipal
 import com.lemigeo.iam.service.AccountService
@@ -72,13 +73,19 @@ class AuthController(private val auth: AuthService, private val accounts: Accoun
 @Tag(name = "Me", description = "내 정보")
 @RestController
 @RequestMapping("/api")
-class MeController(private val users: UserRepository) {
+class MeController(private val users: UserRepository, private val services: AppServiceRepository) {
 
     @Operation(summary = "내 정보")
     @SecurityRequirement(name = "bearerAuth")
     @GetMapping("/me")
     fun me(@Parameter(hidden = true) @AuthenticationPrincipal principal: AuthPrincipal): UserResponse =
         UserResponse.of(users.findById(principal.id).orElseThrow { ApiException(HttpStatus.UNAUTHORIZED, "unauthorized") })
+
+    @Operation(summary = "내 서비스 권한", description = "역할로 받은 서비스 코드 목록. IAM 이 있으면 /api/admin 을 사용할 수 있다.")
+    @SecurityRequirement(name = "bearerAuth")
+    @GetMapping("/me/services")
+    fun myServices(@Parameter(hidden = true) @AuthenticationPrincipal principal: AuthPrincipal): List<String> =
+        services.findGrantedServiceCodes(principal.id.toString()).sorted()
 }
 
 @RestControllerAdvice
