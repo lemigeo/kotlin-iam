@@ -73,6 +73,7 @@ interface OrganizationRepository : JpaRepository<Organization, UUID> {
 interface OrganizationMemberRepository : JpaRepository<OrganizationMember, UUID> {
     fun findByOrgIdAndUserId(orgId: UUID, userId: UUID): OrganizationMember?
     fun findByOrgIdOrderByJoinedAtAsc(orgId: UUID): List<OrganizationMember>
+    fun findByUserIdAndStatus(userId: UUID, status: String): List<OrganizationMember>
 }
 
 interface RoleRepository : JpaRepository<Role, Long> {

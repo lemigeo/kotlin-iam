@@ -94,6 +94,7 @@ class AccountService(
         user.lockedUntil = null
         user.emailVerified = true
         refreshTokens.revokeAllForUser(user.id)
+        user.tokensValidAfter = Instant.now() // 이전 비밀번호로 발급된 access token 도 거부
         emailTokens.invalidateAll(user.id, EmailTokenPurpose.RESET_PASSWORD.name, Instant.now())
         log.info("password reset completed: userId={}", user.id)
     }

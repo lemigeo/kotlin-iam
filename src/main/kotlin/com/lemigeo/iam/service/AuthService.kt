@@ -137,6 +137,8 @@ class AuthService(
     @Transactional
     fun logoutAll(userId: UUID) {
         refreshTokens.revokeAllForUser(userId)
+        // refresh token 뿐 아니라 이미 발급된 access token 도 즉시 무효화한다
+        users.findById(userId).ifPresent { it.tokensValidAfter = Instant.now() }
     }
 
     private fun issue(user: User, family: String): TokenPair {

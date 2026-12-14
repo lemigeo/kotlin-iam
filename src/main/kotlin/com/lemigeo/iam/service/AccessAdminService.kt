@@ -35,6 +35,7 @@ class AccessAdminService(
 
     private companion object {
         val SERVICE_STATUSES = setOf("ACTIVE", "DISABLED")
+        val PLAN_STATUSES = setOf("ACTIVE", "RETIRED")
     }
 
     // ---------- 서비스 ----------
@@ -81,6 +82,30 @@ class AccessAdminService(
                     .sortedBy { it.serviceCode },
             )
         }
+    }
+
+    /** 플랜을 만든다. 서비스와 쿼터는 setPlanService 로 넣는다. */
+    @Transactional
+    fun createPlan(code: String, name: String): PlanView {
+        if (plans.findByCode(code) != null) throw conflict("plan_already_exists")
+        val plan = try {
+            plans.saveAndFlush(Plan(code = code, name = name))
+        } catch (e: DataIntegrityViolationException) {
+            throw conflict("plan_already_exists")
+        }
+        return PlanView(plan.code, plan.name, plan.status, emptyList())
+    }
+
+    /** 플랜 이름과 상태(ACTIVE | RETIRED)를 바꾼다. RETIRED 는 신규 구매만 막고 기존 계약은 유지한다. */
+    @Transactional
+    fun updatePlan(code: String, name: String?, status: String?): PlanView {
+        val plan = plans.findByCode(code) ?: throw notFound("plan_not_found")
+        if (status != null) {
+            if (status !in PLAN_STATUSES) throw badRequest("invalid_request")
+            plan.status = status
+        }
+        if (name != null) plan.name = name
+        return listPlans().first { it.code == code }
     }
 
     /**

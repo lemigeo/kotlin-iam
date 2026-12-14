@@ -1,5 +1,7 @@
 package com.lemigeo.iam.service
 
+import com.lemigeo.iam.domain.AppService
+import com.lemigeo.iam.domain.PlanService
 import com.lemigeo.iam.repo.AppServiceRepository
 import com.lemigeo.iam.repo.PlanServiceRepository
 import org.slf4j.LoggerFactory
@@ -86,26 +88,7 @@ class ServiceUsageService(
             throw ApiException(HttpStatus.BAD_REQUEST, "invalid_started_at")
         }
 
-        // 1. 서비스
-        val service = services.findByCode(serviceCode)
-        if (service == null || service.status != "ACTIVE") throw ApiException(HttpStatus.NOT_FOUND, "service_not_found")
-        if (service.internalOnly) throw ApiException(HttpStatus.BAD_REQUEST, "internal_service")
-
-        // 2. 구성원 (여러 조직에 속하면 orgId 필요)
-        val memberships = usage.findActiveMemberships(userId, orgId)
-        val memberId = when {
-            memberships.isEmpty() -> throw ApiException(HttpStatus.FORBIDDEN, "not_a_member")
-            memberships.size > 1 -> throw ApiException(HttpStatus.BAD_REQUEST, "organization_required")
-            else -> memberships.single()
-        }
-
-        // 3. 역할로 받은 서비스 권한
-        if (!usage.memberHasService(memberId, service.id)) throw ApiException(HttpStatus.FORBIDDEN, "service_not_granted")
-
-        // 4. 좌석(계약 플랜)과 플랜의 서비스 쿼터
-        val seat = usage.findActiveSeat(memberId, now) ?: throw ApiException(HttpStatus.FORBIDDEN, "no_seat")
-        val quota = planServices.findByPlanIdAndServiceId(seat.planId, service.id)
-            ?: throw ApiException(HttpStatus.FORBIDDEN, "service_not_in_plan")
+        val (service, memberId, seat, quota) = resolveAccess(userId, orgId, serviceCode, now)
 
         // 5. 같은 계약 플랜의 동시 차감을 직렬화
         usage.lockContractPlan(seat.contractPlanId)
@@ -135,41 +118,10 @@ class ServiceUsageService(
             )
         }
 
-        // 7. 쿼터 검사. 1시간 창은 시작 시각 - 1시간 이후에 시작된 모든 사용을 센다 (시작 시각이 더 늦은 사용도 포함해 과소 집계를 막는다)
-        quota.hourlySeconds?.let { if (seconds > it) throw RequestExceedsQuotaException(QuotaWindow.HOURLY, it) }
-        quota.dailySeconds?.let { if (seconds > it) throw RequestExceedsQuotaException(QuotaWindow.DAILY, it) }
-
-        var hourlyRetry: Long? = null
-        var hourlyUsed = 0L
-        if (quota.hourlySeconds != null) {
-            val events = usage.eventsSince(seat.contractPlanId, service.id, hourlyFrom)
-            hourlyUsed = events.sumOf { it.seconds }
-            val excess = hourlyUsed + seconds - quota.hourlySeconds!!
-            if (excess > 0) hourlyRetry = hourlyRetryAfter(events, excess, startedAt)
-        }
-
-        var dailyRetry: Long? = null
-        var dailyUsed = 0L
-        if (quota.dailySeconds != null) {
-            dailyUsed = usage.sumBetween(seat.contractPlanId, service.id, dayStart, dayEnd)
-            if (dailyUsed + seconds > quota.dailySeconds!!) {
-                dailyRetry = maxOf(1L, Duration.between(now, dayEnd).seconds)
-            }
-        }
-
-        if (hourlyRetry != null || dailyRetry != null) {
-            // 둘 다 초과면 더 오래 기다려야 하는 쪽을 알린다
-            val (window, retry) = if ((dailyRetry ?: 0L) >= (hourlyRetry ?: 0L)) {
-                QuotaWindow.DAILY to dailyRetry!!
-            } else {
-                QuotaWindow.HOURLY to hourlyRetry!!
-            }
-            log.debug(
-                "service usage rejected: contractPlanId={} service={} window={} retryAfter={}",
-                seat.contractPlanId, service.code, window, retry,
-            )
-            throw QuotaExceededException(window, retry)
-        }
+        // 7. 쿼터 검사
+        val used = checkQuota(seat, service, quota, startedAt, seconds, now)
+        val hourlyUsed = used.hourly
+        val dailyUsed = used.daily
 
         // 8. 기록 (선차감)
         val usageId = usage.insert(seat.contractPlanId, service.id, memberId, startedAt, seconds, requestKey, attempt, now)
@@ -181,6 +133,64 @@ class ServiceUsageService(
             usageId, service.code, seat.contractPlanId, startedAt, seconds, duplicate = false,
             hourlyRemainingSeconds = quota.hourlySeconds?.let { it - hourlyUsed - seconds },
             dailyRemainingSeconds = quota.dailySeconds?.let { it - dailyUsed - seconds },
+        )
+    }
+
+    /**
+     * 서비스를 지금 쓸 수 있는지 확인한다. 차감하지 않는다 (잠금도 걸지 않는 조회이므로 직후 차감이 거절될 수 있다).
+     * 자격이 없으면 예외 대신 allowed=false 와 사유(reason)를 돌려준다. 사유는 차감 API 의 오류 코드와 같다.
+     * 쿼터가 소진되었으면 reason = quota_exhausted. 쿼터 제한이 없으면 남은 시간은 null.
+     * seconds 를 주면 그만큼을 지금 쓸 수 있는지 본다: 안 되면 reason = quota_exceeded 와 retryAfterSeconds,
+     * 요청 하나가 쿼터보다 크면 reason = request_exceeds_quota.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    fun checkAccess(userId: UUID, orgId: UUID?, serviceCode: String, seconds: Long? = null): AccessCheck {
+        val now = Instant.now()
+        val r = try {
+            resolveAccess(userId, orgId, serviceCode, now)
+        } catch (e: ApiException) {
+            return AccessCheck(allowed = false, reason = e.code, serviceCode = serviceCode)
+        }
+        val dayStart = now.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)
+        val hourlyRemaining = r.quota.hourlySeconds?.let {
+            maxOf(0L, it - usage.sumSince(r.seat.contractPlanId, r.service.id, now.minus(HOUR)))
+        }
+        val dailyRemaining = r.quota.dailySeconds?.let {
+            maxOf(0L, it - usage.sumBetween(r.seat.contractPlanId, r.service.id, dayStart, dayStart.plus(Duration.ofDays(1))))
+        }
+        // seconds 를 주면 그만큼을 지금 쓸 수 있는지 차감과 같은 규칙으로 본다 (기록은 하지 않는다)
+        if (seconds != null && seconds > 0) {
+            try {
+                checkQuota(r.seat, r.service, r.quota, now, seconds, now)
+            } catch (e: QuotaExceededException) {
+                return AccessCheck(
+                    allowed = false, reason = "quota_exceeded", serviceCode = r.service.code,
+                    memberId = r.memberId, contractPlanId = r.seat.contractPlanId,
+                    hourlyRemainingSeconds = hourlyRemaining, dailyRemainingSeconds = dailyRemaining,
+                    retryAfterSeconds = e.retryAfterSeconds,
+                )
+            } catch (e: RequestExceedsQuotaException) {
+                return AccessCheck(
+                    allowed = false, reason = "request_exceeds_quota", serviceCode = r.service.code,
+                    memberId = r.memberId, contractPlanId = r.seat.contractPlanId,
+                    hourlyRemainingSeconds = hourlyRemaining, dailyRemainingSeconds = dailyRemaining,
+                )
+            }
+            return AccessCheck(
+                allowed = true, reason = null, serviceCode = r.service.code,
+                memberId = r.memberId, contractPlanId = r.seat.contractPlanId,
+                hourlyRemainingSeconds = hourlyRemaining, dailyRemainingSeconds = dailyRemaining,
+            )
+        }
+        val exhausted = hourlyRemaining == 0L || dailyRemaining == 0L
+        return AccessCheck(
+            allowed = !exhausted,
+            reason = if (exhausted) "quota_exhausted" else null,
+            serviceCode = r.service.code,
+            memberId = r.memberId,
+            contractPlanId = r.seat.contractPlanId,
+            hourlyRemainingSeconds = hourlyRemaining,
+            dailyRemainingSeconds = dailyRemaining,
         )
     }
 
@@ -272,6 +282,85 @@ class ServiceUsageService(
         )
     }
 
+    private data class QuotaUsed(val hourly: Long, val daily: Long)
+
+    /**
+     * 이 사용(startedAt 부터 seconds 초)이 플랜의 쿼터 안에 드는지 검사한다. 안 되면 QuotaExceededException,
+     * 요청 하나가 쿼터보다 크면 RequestExceedsQuotaException. 되면 지금까지 쓴 1시간/1일 사용량(이 사용 제외)을 돌려준다.
+     * 기록은 하지 않는다. 차감과 사용 가능 여부 조회가 같은 규칙을 쓴다.
+     */
+    private fun checkQuota(seat: Seat, service: AppService, quota: PlanService, startedAt: Instant, seconds: Long, now: Instant): QuotaUsed {
+        val hourlyFrom = startedAt.minus(HOUR)
+        val dayStart = startedAt.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)
+        val dayEnd = dayStart.plus(Duration.ofDays(1))
+        // 1시간 창은 시작 시각 - 1시간 이후에 시작된 모든 사용을 센다 (시작 시각이 더 늦은 사용도 포함해 과소 집계를 막는다)
+        quota.hourlySeconds?.let { if (seconds > it) throw RequestExceedsQuotaException(QuotaWindow.HOURLY, it) }
+        quota.dailySeconds?.let { if (seconds > it) throw RequestExceedsQuotaException(QuotaWindow.DAILY, it) }
+
+        var hourlyRetry: Long? = null
+        var hourlyUsed = 0L
+        if (quota.hourlySeconds != null) {
+            val events = usage.eventsSince(seat.contractPlanId, service.id, hourlyFrom)
+            hourlyUsed = events.sumOf { it.seconds }
+            val excess = hourlyUsed + seconds - quota.hourlySeconds!!
+            if (excess > 0) hourlyRetry = hourlyRetryAfter(events, excess, startedAt)
+        }
+
+        var dailyRetry: Long? = null
+        var dailyUsed = 0L
+        if (quota.dailySeconds != null) {
+            dailyUsed = usage.sumBetween(seat.contractPlanId, service.id, dayStart, dayEnd)
+            if (dailyUsed + seconds > quota.dailySeconds!!) {
+                dailyRetry = maxOf(1L, Duration.between(now, dayEnd).seconds)
+            }
+        }
+
+        if (hourlyRetry != null || dailyRetry != null) {
+            // 둘 다 초과면 더 오래 기다려야 하는 쪽을 알린다
+            val (window, retry) = if ((dailyRetry ?: 0L) >= (hourlyRetry ?: 0L)) {
+                QuotaWindow.DAILY to dailyRetry!!
+            } else {
+                QuotaWindow.HOURLY to hourlyRetry!!
+            }
+            log.debug(
+                "service usage rejected: contractPlanId={} service={} window={} retryAfter={}",
+                seat.contractPlanId, service.code, window, retry,
+            )
+            throw QuotaExceededException(window, retry)
+        }
+        return QuotaUsed(hourlyUsed, dailyUsed)
+    }
+
+    private data class Resolved(val service: AppService, val memberId: UUID, val seat: Seat, val quota: PlanService)
+
+    /**
+     * 사용자가 서비스를 쓸 수 있는 자격(서비스, 조직 구성원, 역할의 서비스 권한, 좌석, 플랜의 서비스 쿼터)을 확인한다.
+     * 자격이 없으면 ApiException. 차감과 사용 가능 여부 조회가 같은 규칙을 쓰도록 한 곳에 둔다.
+     */
+    private fun resolveAccess(userId: UUID, orgId: UUID?, serviceCode: String, now: Instant): Resolved {
+        // 1. 서비스
+        val service = services.findByCode(serviceCode)
+        if (service == null || service.status != "ACTIVE") throw ApiException(HttpStatus.NOT_FOUND, "service_not_found")
+        if (service.internalOnly) throw ApiException(HttpStatus.BAD_REQUEST, "internal_service")
+
+        // 2. 구성원 (여러 조직에 속하면 orgId 필요)
+        val memberships = usage.findActiveMemberships(userId, orgId)
+        val memberId = when {
+            memberships.isEmpty() -> throw ApiException(HttpStatus.FORBIDDEN, "not_a_member")
+            memberships.size > 1 -> throw ApiException(HttpStatus.BAD_REQUEST, "organization_required")
+            else -> memberships.single()
+        }
+
+        // 3. 역할로 받은 서비스 권한
+        if (!usage.memberHasService(memberId, service.id)) throw ApiException(HttpStatus.FORBIDDEN, "service_not_granted")
+
+        // 4. 좌석(계약 플랜)과 플랜의 서비스 쿼터
+        val seat = usage.findActiveSeat(memberId, now) ?: throw ApiException(HttpStatus.FORBIDDEN, "no_seat")
+        val quota = planServices.findByPlanIdAndServiceId(seat.planId, service.id)
+            ?: throw ApiException(HttpStatus.FORBIDDEN, "service_not_in_plan")
+        return Resolved(service, memberId, seat, quota)
+    }
+
     /**
      * 오래된 사용부터 1시간 창에서 빠지는 순서로 누적해, 누적이 초과분 이상이 되는 사용이 빠지는 시각까지 남은 초.
      * events 는 started_at 오름차순.
@@ -285,6 +374,20 @@ class ServiceUsageService(
         return HOUR.seconds // 도달하지 않음 (요청 하나가 쿼터보다 큰 경우는 앞에서 걸러짐)
     }
 }
+
+/** 서비스 사용 가능 여부 조회 결과. 자격이 없거나 쿼터가 소진되었으면 allowed=false 이고 reason 에 사유가 있다. */
+data class AccessCheck(
+    val allowed: Boolean,
+    val reason: String?,
+    val serviceCode: String,
+    val memberId: UUID? = null,
+    val contractPlanId: Long? = null,
+    /** 지금 기준 남은 1시간/1일 쿼터(초). 제한이 없으면 null */
+    val hourlyRemainingSeconds: Long? = null,
+    val dailyRemainingSeconds: Long? = null,
+    /** seconds 를 주고 쿼터 때문에 안 될 때: 쓸 수 있게 될 때까지 남은 초 */
+    val retryAfterSeconds: Long? = null,
+)
 
 data class RefundResult(
     val usageId: Long,

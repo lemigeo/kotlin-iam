@@ -315,4 +315,60 @@ class ServiceUsageTest(
             .andExpect(jsonPath("$.duplicate").value(true)).andExpect(jsonPath("$.usageId").value(first))
             .andExpect(jsonPath("$.hourlyRemainingSeconds").value(70))
     }
+
+    @Test
+    fun `사용 가능 여부 확인은 차감하지 않고 사유를 알려준다`() {
+        val f = Fixture("ACCESS", hourly = 100, daily = 1000)
+        val noRole = f.addMember("u.access.norole@example.com", withRole = false)
+        val noSeat = f.addMember("u.access.noseat@example.com", withSeat = false)
+        val ok = f.addMember("u.access.ok@example.com")
+        fun access(token: String?, svc: String = f.service) =
+            json(get("/api/usage/services/$svc/access"), token)
+
+        access(ok).andExpect(status().isOk)
+            .andExpect(jsonPath("$.allowed").value(true))
+            .andExpect(jsonPath("$.reason").doesNotExist())
+            .andExpect(jsonPath("$.hourlyRemainingSeconds").value(100))
+            .andExpect(jsonPath("$.dailyRemainingSeconds").value(1000))
+        // 조회는 차감하지 않는다
+        assertEquals(
+            0L,
+            jdbc.queryForObject("SELECT COUNT(*) FROM service_usage_events WHERE contract_plan_id = ?", Long::class.javaObjectType, f.contractPlanId),
+        )
+
+        access(noRole).andExpect(jsonPath("$.allowed").value(false)).andExpect(jsonPath("$.reason").value("service_not_granted"))
+        access(noSeat).andExpect(jsonPath("$.allowed").value(false)).andExpect(jsonPath("$.reason").value("no_seat"))
+        access(ok, "NO_SUCH").andExpect(jsonPath("$.allowed").value(false)).andExpect(jsonPath("$.reason").value("service_not_found"))
+        access(ok, "IAM").andExpect(jsonPath("$.allowed").value(false)).andExpect(jsonPath("$.reason").value("internal_service"))
+        access(null).andExpect(status().isUnauthorized)
+
+        // 쿼터를 다 쓰면 거절 사유가 quota_exhausted
+        f.consume(ok, 100).andExpect(status().isOk)
+        access(ok).andExpect(status().isOk)
+            .andExpect(jsonPath("$.allowed").value(false))
+            .andExpect(jsonPath("$.reason").value("quota_exhausted"))
+            .andExpect(jsonPath("$.hourlyRemainingSeconds").value(0))
+            .andExpect(jsonPath("$.dailyRemainingSeconds").value(900))
+    }
+
+    @Test
+    fun `사용 가능 여부 확인은 seconds 를 주면 그만큼 쓸 수 있는지와 기다릴 시간을 알려준다`() {
+        val f = Fixture("ACCESSSEC", hourly = 100, daily = 1000)
+        val token = f.addMember("u.accesssec@example.com")
+        f.consume(token, 60, Instant.now().minusSeconds(10)).andExpect(status().isOk)
+        fun access(seconds: Long) = json(get("/api/usage/services/${f.service}/access?seconds=$seconds"), token)
+
+        access(40).andExpect(status().isOk).andExpect(jsonPath("$.allowed").value(true))
+        val res = access(50).andExpect(status().isOk)
+            .andExpect(jsonPath("$.allowed").value(false))
+            .andExpect(jsonPath("$.reason").value("quota_exceeded"))
+        val retry = body(res)["retryAfterSeconds"].asLong()
+        assertTrue(retry in 3580..3600, "retryAfterSeconds=$retry")
+        access(101).andExpect(jsonPath("$.allowed").value(false)).andExpect(jsonPath("$.reason").value("request_exceeds_quota"))
+        // 조회는 차감하지 않는다
+        assertEquals(
+            60L,
+            jdbc.queryForObject("SELECT SUM(seconds) FROM service_usage_events WHERE contract_plan_id = ?", Long::class.javaObjectType, f.contractPlanId),
+        )
+    }
 }
