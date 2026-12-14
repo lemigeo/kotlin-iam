@@ -46,6 +46,7 @@ class SecurityConfig {
                     "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
                     "/api/auth/verify-email", "/api/auth/resend-verification",
                     "/api/auth/forgot-password", "/api/auth/reset-password",
+                    "/api/invitations/preview", "/api/invitations/accept",
                 ).permitAll()
                     .requestMatchers("/error").permitAll()
                     .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()

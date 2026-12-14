@@ -1,6 +1,7 @@
 package com.lemigeo.iam.web
 
 import com.lemigeo.iam.security.AuthPrincipal
+import com.lemigeo.iam.service.AccessCheck
 import com.lemigeo.iam.service.QuotaExceededException
 import com.lemigeo.iam.service.RefundResult
 import com.lemigeo.iam.service.RequestExceedsQuotaException
@@ -60,6 +61,22 @@ class UsageController(private val usage: ServiceUsageService) {
         @Valid @RequestBody req: ServiceUsageRequest,
         @Parameter(hidden = true) @AuthenticationPrincipal principal: AuthPrincipal,
     ): UsageResult = usage.consume(principal.id, req.orgId, serviceCode, req.startedAt!!, req.seconds!!, req.requestKey)
+
+    @Operation(
+        summary = "서비스 사용 가능 여부 확인",
+        description = "인증한 사용자가 이 서비스를 지금 쓸 수 있는지 확인한다. 차감하지 않는다. 조직 구성원, 역할의 서비스 권한, 좌석, 플랜의 서비스 포함 여부, " +
+            "남은 쿼터를 본다. 자격이 없거나 쿼터가 소진되었으면 200 으로 allowed=false 와 reason(service_not_found, internal_service, not_a_member, " +
+            "organization_required, service_not_granted, no_seat, service_not_in_plan, quota_exhausted)을 돌려준다. " +
+            "seconds 를 주면 그만큼을 지금 쓸 수 있는지까지 보고, 안 되면 quota_exceeded 와 retryAfterSeconds(쓸 수 있게 될 때까지 남은 초), 요청이 쿼터보다 크면 request_exceeds_quota 를 돌려준다. " +
+            "조회 직후 차감이 거절될 수 있으므로 실제 사용 전에는 차감 API 를 호출한다. 여러 조직에 속하면 orgId 가 필요하다.",
+    )
+    @GetMapping("/services/{serviceCode}/access")
+    fun access(
+        @PathVariable serviceCode: String,
+        @RequestParam(required = false) orgId: UUID?,
+        @Parameter(description = "이만큼(초)을 지금 쓸 수 있는지까지 확인한다. 쿼터 때문에 안 되면 quota_exceeded 와 retryAfterSeconds") @RequestParam(required = false) seconds: Long?,
+        @Parameter(hidden = true) @AuthenticationPrincipal principal: AuthPrincipal,
+    ): AccessCheck = usage.checkAccess(principal.id, orgId, serviceCode, seconds)
 
     @Operation(
         summary = "사용 실패 시 사용량 환급",

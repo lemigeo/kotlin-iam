@@ -17,6 +17,7 @@ import jakarta.annotation.PreDestroy
 interface MailService {
     fun sendVerificationEmail(to: String, link: String)
     fun sendPasswordResetEmail(to: String, link: String)
+    fun sendInvitationEmail(to: String, organization: String, link: String)
 }
 
 /** iam.mail.mode=log (기본). 메일을 보내지 않고 링크를 로그에 출력한다. 개발 전용: 링크에 토큰이 포함된다. */
@@ -35,6 +36,10 @@ class LoggingMailService : MailService {
 
     override fun sendPasswordResetEmail(to: String, link: String) {
         log.info("[DEV MAIL] 비밀번호 재설정 to={} link={}", to, link)
+    }
+
+    override fun sendInvitationEmail(to: String, organization: String, link: String) {
+        log.info("[DEV MAIL] 조직 초대 to={} organization={} link={}", to, organization, link)
     }
 }
 
@@ -56,6 +61,12 @@ class SmtpMailService(
         to,
         "[kotlin-iam] 비밀번호 재설정",
         "아래 링크에서 비밀번호를 재설정하세요. 링크는 ${props.token.resetPasswordTtlMinutes}분 동안 유효합니다.\n\n$link\n\n본인이 요청하지 않았다면 이 메일을 무시하세요. 비밀번호는 바뀌지 않습니다.",
+    )
+
+    override fun sendInvitationEmail(to: String, organization: String, link: String) = send(
+        to,
+        "[kotlin-iam] $organization 조직 초대",
+        "$organization 조직에 초대되었습니다. 아래 링크에서 수락하세요. 링크는 ${props.token.invitationTtlDays}일 동안 유효합니다.\n\n$link\n\n초대를 원하지 않으면 이 메일을 무시하세요.",
     )
 
     private fun send(to: String, subject: String, text: String) {

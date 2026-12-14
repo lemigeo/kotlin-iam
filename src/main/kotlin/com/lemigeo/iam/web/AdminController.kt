@@ -48,6 +48,16 @@ data class PlanServiceRequest(
     @field:PositiveOrZero val dailySeconds: Long? = null,
 )
 
+data class CreatePlanRequest(
+    @field:Schema(example = "TEAM", description = "대문자, 숫자, _ (2~50자)") @field:Pattern(regexp = CODE_PATTERN) val code: String,
+    @field:Schema(example = "팀") @field:NotBlank @field:Size(max = 200) val name: String,
+)
+
+data class UpdatePlanRequest(
+    @field:Size(min = 1, max = 200) val name: String? = null,
+    @field:Schema(description = "ACTIVE | RETIRED") val status: String? = null,
+)
+
 data class CreateRoleRequest(
     @field:Schema(example = "DOCS_USER") @field:Pattern(regexp = CODE_PATTERN) val code: String,
     @field:Schema(example = "문서 사용자") @field:NotBlank @field:Size(max = 200) val name: String,
@@ -87,6 +97,16 @@ class AdminController(private val admin: AccessAdminService) {
     @Operation(summary = "플랜 목록 (포함된 서비스와 사용 시간)")
     @GetMapping("/plans")
     fun listPlans(): List<PlanView> = admin.listPlans()
+
+    @Operation(summary = "플랜 생성")
+    @PostMapping("/plans")
+    @ResponseStatus(HttpStatus.CREATED)
+    fun createPlan(@Valid @RequestBody req: CreatePlanRequest): PlanView = admin.createPlan(req.code, req.name.trim())
+
+    @Operation(summary = "플랜 수정", description = "이름과 상태(ACTIVE | RETIRED)를 바꾼다. RETIRED 는 신규 구매만 막는다.")
+    @PatchMapping("/plans/{planCode}")
+    fun updatePlan(@PathVariable planCode: String, @Valid @RequestBody req: UpdatePlanRequest): PlanView =
+        admin.updatePlan(planCode, req.name?.trim(), req.status)
 
     @Operation(
         summary = "플랜에 서비스 추가 또는 사용 시간 쿼터 변경",

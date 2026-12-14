@@ -17,6 +17,7 @@ class User(
     var emailVerified: Boolean = false,
     var failedAttempts: Int = 0,
     var lockedUntil: Instant? = null,
+    var tokensValidAfter: Instant? = null,
     val createdAt: Instant = Instant.now(),
     @Id @JdbcTypeCode(SqlTypes.CHAR) @Column(length = 36) val id: UUID = UUID.randomUUID(),
 )
