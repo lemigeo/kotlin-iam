@@ -18,6 +18,8 @@ data class IamProperties(val jwt: Jwt, val token: Token, val mail: Mail) {
         val resetPasswordTtlMinutes: Long,
         /** 같은 사용자에게 같은 종류의 메일을 다시 보내기까지 대기 시간(초) */
         val resendCooldownSeconds: Long,
+        /** 조직 초대 링크 유효 기간(일) */
+        val invitationTtlDays: Long = 7,
     )
 
     data class Mail(
@@ -29,6 +31,8 @@ data class IamProperties(val jwt: Jwt, val token: Token, val mail: Mail) {
         /** {token} 이 토큰으로 치환된다. 프론트엔드 화면 주소를 지정한다. */
         val verifyUrlTemplate: String,
         val resetUrlTemplate: String,
+        /** 조직 초대 링크 형식. {token} 이 토큰으로 치환된다. */
+        val inviteUrlTemplate: String = "http://localhost:3000/invite?token={token}",
         val smtp: Smtp,
     ) {
         data class Smtp(

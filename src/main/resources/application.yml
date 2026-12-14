@@ -28,12 +28,14 @@ iam:
     verify-email-ttl-hours: 24
     reset-password-ttl-minutes: 30
     resend-cooldown-seconds: 60
+    invitation-ttl-days: 7
   mail:
     mode: ${IAM_MAIL_MODE:log}            # log: 메일 대신 로그에 링크 출력(개발용), smtp: 실제 발송
     async: true
     from: ${IAM_MAIL_FROM:no-reply@example.com}
     verify-url-template: ${IAM_VERIFY_URL_TEMPLATE:http://localhost:3000/verify-email?token={token}}
     reset-url-template: ${IAM_RESET_URL_TEMPLATE:http://localhost:3000/reset-password?token={token}}
+    invite-url-template: ${IAM_INVITE_URL_TEMPLATE:http://localhost:3000/invite?token={token}}
     smtp:
       host: ${IAM_SMTP_HOST:localhost}
       port: ${IAM_SMTP_PORT:587}

@@ -9,6 +9,7 @@ CREATE TABLE users (
     email_verified  BOOLEAN      NOT NULL DEFAULT FALSE,  -- 이메일 인증 완료 여부 (미인증이면 로그인 불가)
     failed_attempts INT          NOT NULL DEFAULT 0,
     locked_until    DATETIME(6)  NULL,
+    tokens_valid_after DATETIME(6) NULL,              -- 이 시각 이전에 발급된 access token 은 거부 (전체 로그아웃, 비밀번호 재설정 때 갱신). UTC
     created_at      DATETIME(6)  NOT NULL,            -- UTC
     PRIMARY KEY (id),
     CONSTRAINT uk_users_email UNIQUE (email)
