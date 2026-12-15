@@ -48,7 +48,7 @@ class AccessTokenValidationTest(
     private fun login(email: String, password: String = pw): String =
         body(json(post("/api/auth/login"), null, mapOf("email" to email, "password" to password)).andExpect(status().isOk))["accessToken"].asText()
 
-    private fun me(token: String) = json(get("/api/auth/me"), token)
+    private fun me(token: String) = json(get("/api/me"), token)
 
     @Test
     fun `전체 로그아웃 이전에 발급된 access token 은 거부하고 이후 로그인한 토큰은 허용한다`() {
@@ -58,6 +58,8 @@ class AccessTokenValidationTest(
         me(old).andExpect(status().isOk)
 
         json(post("/api/auth/logout-all"), old).andExpect(status().isNoContent)
+        // 폐기 직후 새로 로그인한 토큰은 허용한다 (iat 가 폐기 시각과 같은 초여도 허용)
+        me(login(email)).andExpect(status().isOk)
         // 폐기 시각이 지금이라 iat(초 단위)가 같은 초면 허용되므로, 확실히 이전에 발급된 것으로 만든다
         jdbc.update("UPDATE users SET tokens_valid_after = DATEADD('SECOND', 5, tokens_valid_after) WHERE email = ?", email)
         me(old).andExpect(status().isUnauthorized)
